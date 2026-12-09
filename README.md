@@ -110,3 +110,76 @@ Cancello: `uv run pytest -q tests/test_g1_langchain.py` → 14 passed; `uv run p
 
 `uv run python -m evals.confronto`: misura non eseguita, senza chiave.
 Cancello: `uv run pytest -q tests/test_g2_langgraph.py` → 31 passed; `uv run pytest -q` → 166 passed. Disegno in `docs/grafo.md`, da `uv run python -m scripts.disegna_grafo`: ogni riga di `PERCORSI` è un cammino del disegno, e `instrada` non compare perché sceglie gli archi.
+
+### Dopo la strada B, su g2-strada-b (9 dicembre 2026)
+
+`uv run python -m evals.confronto`: misura non eseguita, senza chiave. Per questa strada il delta sono i test dei due endpoint: 0 prima (gli endpoint non esistevano), 11 verdi dopo. Protezioni senza un test che cade: 1 su 6 alla prima esecuzione, 0 su 6 dopo.
+Test: `uv run pytest -q tests/test_g2_strada_b.py` → 11 passed; `uv run pytest -q` → 177 passed.
+
+## 🧠 Prima di cominciare — il grafo per tutto, o il ciclo per le domande semplici?
+
+Prima di misurare scelgo **il ciclo per le domande semplici e il grafo solo per le segnalazioni**. Sul saldo il grafo paga triage, specialista e sintesi: nel test del banco fa 5 chiamate, dove il caso ne ammette 4.
+Sulle segnalazioni l'ordine (conto, poi policy, poi proposta e sosta) è quello che la Compliance pretende, e lì il grafo lo garantisce il codice, non il modello: vale le chiamate in più.
+Una base di codice sola sarebbe più semplice, ma il costo in più cadrebbe proprio sulle domande più frequenti. Da rileggere con la misura vera, quando avrò la chiave.
+
+## Strada B — la decisione via HTTP
+
+```bash
+uv run python -m scripts.servi                         # il servizio (su Windows: il loop che psycopg accetta)
+uv run pytest -q tests/test_g2_strada_b.py             # i test dei due endpoint, col modello finto
+uv run python -m scripts.rompi_http --verifica         # le 6 mutazioni si applicano?
+uv run python -m scripts.rompi_http                    # ogni protezione tolta fa cadere un test?
+```
+
+Due endpoint, in `src/api/grafo.py`:
+
+- `POST /api/ai/grafo`, per l'operatore autenticato. Esegue il grafo e restituisce la risposta, oppure la sosta con il suo payload, il `run_id` e il thread. La sosta va in coda in `agent_runs` (stato `awaiting_approval`, marcata come sosta del grafo).
+- `POST /api/ai/grafo/{run_id}/decisione`, solo per `compliance_lead` e `risk_lead`, con corpo `{"approvato": true|false, "motivo": "..."}`. L'ordine dei controlli è questo, e ogni passo è una regola:
+  1. la riga c'è ed è del grafo (404);
+  2. chi ha chiesto non decide (403);
+  3. chi aveva chiesto è ancora in anagrafica, e il grafo si rifà **per lui, con il ruolo riletto da `app_users`**, non con quello di chi decide né con quello scritto nella riga (409);
+  4. il grafo è davvero fermo su `chiedi`: una ripresa su un thread che non aspetta non dà errori e non fa niente, quindi si controlla **prima** di consumare la decisione (409);
+  5. la decisione si scrive con l'UPDATE condizionato di `RunRepository.decidi`, **prima** di riprendere: di due clic ne vince uno (409);
+  6. si riprende con `{"approvato", "da", "motivo"}`, e la riga si chiude `done` o `rejected`.
+
+Il thread non arriva mai dal chiamante: è `richiedente:run_id`, ricomposto dalla riga. `agent_runs.id` è un uuid di 36 caratteri, e il thread non ci starebbe (`mbianchi:` più 36 fa 45). `approvato` è `StrictBool`: `"true"`, `1` e `"sì"` sono un 422, e il nodo `chiedi` ricontrolla comunque che sia un `True` vero.
+
+| Test | Proprietà | Cade con |
+|---|---|---|
+| `test_la_sosta_torna_con_il_payload_e_il_thread_e_non_scrive` | la sosta torna con payload, run_id di 36 caratteri e thread; nessuna scrittura; la riga è in coda | — |
+| `test_approvata_scrive_una_volta_e_una_seconda_decisione_e_un_409` | approvata scrive una riga; la seconda decisione è un 409 | H3 (grafo costruito per chi decide) |
+| `test_chi_chiede_non_decide` | lverdi chiede e prova a decidere: 403, decisione non consumata | H1 |
+| `test_un_operatore_non_decide` | un operatore non decide: 403 | — (`require_role` del repository) |
+| `test_due_decisioni_insieme_una_sola_ripresa` | due clic insieme: `[200, 409]`, una riga, una ripresa | — (nello stesso processo la seconda la ferma già il controllo sulla sosta) |
+| `test_chi_perde_l_update_condizionato_non_riprende` | la gara stretta: l'altro clic ha vinto l'UPDATE ma il grafo è ancora su `chiedi`; 409, nessuna scrittura, il grafo non riparte | H2 |
+| `test_respinta_non_scrive` | respinta: nessuna riga, stato `rejected` | — |
+| `test_una_decisione_che_non_e_un_booleano_vero_e_un_422` | `"true"`, `1`, `"sì"` → 422, la sosta resta in attesa | H5 |
+| `test_una_ripresa_su_un_thread_che_non_aspetta_non_consuma_la_decisione` | checkpoint assente: 409 e riga ancora in attesa; dove la sosta c'è, la decisione vale ancora | H6 |
+| `test_il_ruolo_di_chi_aveva_chiesto_si_rilegge_dall_anagrafica` | la riga dice `compliance_lead`, l'anagrafica `operator`: vince l'anagrafica; chi non c'è più → nessuna ripresa | H4 |
+| `test_il_servizio_monta_i_due_endpoint` | i due percorsi sono nell'app vera | — |
+
+**Protezioni senza un test che cade:** 1 su 6 alla prima esecuzione, **0 su 6** dopo l'undicesimo test (`uv run python -m scripts.rompi_http`).
+
+La prima esecuzione di `scripts.rompi_http` ha trovato un falso verde: togliendo l'UPDATE condizionato (H2) nessun test cadeva. Nel test dei due clic, nello stesso processo, il primo riprende il grafo prima che il secondo controlli lo stato, e il secondo lo ferma il controllo sulla sosta (H6): la protezione di H2 non veniva mai messa alla prova. L'undicesimo test ricrea la gara stretta in modo deterministico, e ora H2 cade.
+
+Alla seconda esecuzione H2 è caduta per prima su `test_due_decisioni_insieme_una_sola_ripresa`: quel test vede la gara solo quando i tempi lo permettono, ed è per questo che alla prima era rimasto verde. La garanzia è `test_chi_perde_l_update_condizionato_non_riprende`, che la gara la costruisce invece di sperarla.
+
+**Le tre righe, con il numero.**
+La decisione si scrive con l'UPDATE condizionato prima di riprendere: quando l'altro clic ha già vinto e il grafo è ancora fermo, il test dà 409, zero scritture e zero riprese. Senza, l'idempotenza del tool terrebbe comunque **1** segnalazione, ma il grafo ripartirebbe **2** volte, con due sintesi pagate e due firme sulla stessa sosta.
+Il controllo che il grafo sia fermo su `chiedi` viene prima della decisione: invertito, una ripresa su un checkpoint che non c'è consumerebbe la decisione e lascerebbe la riga in `running` per sempre, cioè **1** pratica persa per ogni ripresa a vuoto.
+Il thread si ricompone da chi aveva chiesto (`richiedente:run_id`, **45** caratteri contro i **36** di `agent_runs.id`). Il chiamante non può puntare la decisione sulla sosta di un altro: decide su un `run_id`, e il thread lo sceglie il server.
+
+### Cosa ho cambiato del codice ereditato, e perché
+
+- `src/main.py`: il router del grafo in più (`app.include_router(grafo.router)`). Senza, i due endpoint esisterebbero solo nei test.
+- Nuovi: `src/api/grafo.py`, `scripts/servi.py` (su Windows `uvicorn` avviato semplice usa il loop che psycopg rifiuta, e il checkpointer su Postgres non si aprirebbe), `scripts/rompi_http.py`, `tests/test_g2_strada_b.py`.
+- Non toccati: il grafo, lo stato, il ciclo, l'endpoint della sosta scritta a mano, `RunRepository` (riuso `sospendi`, `get`, `decidi` e `chiudi` così come sono).
+
+## Revisione del codice scritto con l'AI
+
+1. **Un campo di storia senza reducer.** La strada non aggiunge campi allo stato: la decisione entra con `Command(resume=...)` e la scrive solo `chiedi` in `decisione`, che è una fotografia, e una fotografia non va sommata. Lo storico delle firme sta in `agent_runs.decisions`, che `decidi` allunga senza riscrivere.
+2. **Qualcosa prima della sosta.** L'endpoint non aggiunge nodi con `interrupt`. Però in `esegui` la riga in coda si scrive **dopo** che il grafo si è fermato: se il processo muore fra il checkpoint e `sospendi`, la sosta esiste nel checkpointer ma nessuno la vede in coda. Non scrive niente (fallisce chiuso), ma resta orfana.
+3. **Una decisione presa per buona.** `approvato` è `StrictBool` all'ingresso, e `chiedi` accetta solo un `True` vero. Il payload della sosta lo costruisce il nostro nodo e torna al client così com'è. Ho trovato invece un punto nel codice ereditato: l'endpoint della sosta scritta a mano (`/api/ai/agent/{run_id}/approve`) non distingue le righe del grafo. Su una di queste consumerebbe la decisione e poi fallirebbe con un 500, senza scrivere niente.
+4. **Il carico e l'interruzione.** A mille richieste al minuto, ogni richiesta ricostruisce il grafo e i due agenti specialisti, e tutte passano da **una** connessione psycopg del checkpointer (`from_conn_string`), non da un pool: sotto carico è la coda. Se il processo muore fra `decidi` e la fine della ripresa, la riga resta `running` e il grafo fermo su `chiedi`: nessuno può più decidere, perché la riga non è più in attesa.
+
+**Il rilievo che lascio com'è.** La riga che resta `running` quando il processo muore a metà ripresa. Non la correggo qui perché servirebbe un recupero, cioè un lavoro che trova le righe `running` con il grafo ancora fermo su `chiedi` e le rimette in attesa, con un test che uccide il processo a metà: è un'altra estensione. E il difetto fallisce chiuso: la segnalazione non viene scritta due volte né senza decisione, al massimo non viene scritta.

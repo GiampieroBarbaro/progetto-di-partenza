@@ -14,7 +14,18 @@ from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from src.api import accounts, admin, advice, agent, auth, categorize, chat, glossary, movements
+from src.api import (
+    accounts,
+    admin,
+    advice,
+    agent,
+    auth,
+    categorize,
+    chat,
+    glossary,
+    grafo,
+    movements,
+)
 from src.config import settings
 from src.exceptions import AppError, RateLimitError
 from src.observability.json_log import configura_log, request_id
@@ -175,6 +186,7 @@ app.include_router(accounts.router)
 app.include_router(advice.router)
 app.include_router(auth.router)
 app.include_router(agent.router)
+app.include_router(grafo.router)  # strada B del G2: il grafo e la decisione via HTTP
 app.include_router(admin.router)
 
 app.state.limiter = advice.limiter  # slowapi lo cerca qui
