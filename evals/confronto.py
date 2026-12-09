@@ -16,6 +16,8 @@ from src.auth.deps import UserContext
 from src.db.session import AsyncSessionLocal
 from src.llm.embedding_client import EmbeddingClient
 
+RISERVA = "gpt-4o"  # strada D: un modello con un prezzo in PREZZI_PER_1K, o il costo non si calcola
+
 
 def controlla(atteso: dict[str, Any], esito: Esito) -> list[str]:
     """I cinque controlli di eval_traiettorie, su un Esito invece che su un RunResult."""
@@ -96,6 +98,16 @@ async def main() -> int:
         CicloAMano(openai, modello),
         Catena(llm, modello),
         AgentePrebuilt(llm, modello),
+        # strada D: lo stesso agente, con i ritentativi nel middleware (non nell'SDK: si
+        # moltiplicherebbero) e gpt-4o come riserva. Sul modello vero il principale risponde, e
+        # il numero dice quanto costa la resilienza quando non serve
+        AgentePrebuilt(
+            modello_chat(modello, max_retries=0),
+            modello,
+            riserva=modello_chat(RISERVA, max_retries=0),
+            tentativi=2,
+            nome="agente+riserva",
+        ),
     ]
     risultati = await confronta(DATASETS / "agent_traiettorie.jsonl", impls, get_embedder(), openai)
     for nome, m in risultati.items():

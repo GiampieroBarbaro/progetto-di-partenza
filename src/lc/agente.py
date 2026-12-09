@@ -1,4 +1,5 @@
 # src/lc/agente.py — lo stesso agente del ciclo, costruito con create_agent
+from collections.abc import Sequence
 from typing import Any
 
 from langchain.agents import create_agent
@@ -27,8 +28,13 @@ def costruisci_agente(
     tools: list[Tool],
     checkpointer: BaseCheckpointSaver[Any],
     max_steps: int = 6,
+    extra: Sequence[AgentMiddleware[Any, Any]] = (),
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """I tool arrivano già costruiti per l'operatore: da qui in poi l'identità non passa."""
+    """I tool arrivano già costruiti per l'operatore: da qui in poi l'identità non passa.
+
+    `extra` sono i middleware della strada D (src/lc/resilienza.py), in coda: avvolgono la sola
+    chiamata al modello, e il tetto e la sosta restano quelli di sopra.
+    """
     # due middleware di tipi generici diversi: senza l'annotazione mypy rifiuta la lista
     middleware: list[AgentMiddleware[Any, Any]] = [
         # thread_limit, non run_limit: dopo una sosta la ripresa è un'invocazione nuova, e
@@ -41,6 +47,7 @@ def costruisci_agente(
                 if t.scrive  # chi non dichiara di leggere è trattato come chi scrive
             }
         ),
+        *extra,
     ]
     return create_agent(
         llm,

@@ -103,3 +103,56 @@ Se a decidere quante ricerche fare fosse il modello, non sarebbe più una catena
 
 `uv run python -m evals.confronto`: misura non eseguita, senza chiave (il comando si ferma con «Manca OPENAI_API_KEY: il modello non è configurato»).
 Cancello: `uv run pytest -q tests/test_g1_langchain.py` → 14 passed; `uv run pytest -q` → 135 passed.
+
+## 🧠 Prima di cominciare — catena o agente, per le domande di policy
+
+Prima di misurare: in produzione metto la **catena** per le domande di sola policy. Fa una ricerca e una chiamata, ha un costo fisso, e `fonti_verificate` scarta ogni fonte che il retrieval non ha dato.
+L'**agente** lo tengo per le domande che mescolano dati del conto e regole, dove la catena sbaglia per costruzione: non ha i tool dei conti, e nel cancello passa 1 caso su 3.
+Da rileggere dopo la misura con la chiave: se l'agente sulle domande di policy costa poco più della catena e cita meglio, cambio idea e lo scrivo qui.
+
+## Strada D — ritentativi e modello di riserva
+
+```bash
+uv run pytest -q tests/test_g1_strada_d.py              # i casi della strada, col modello finto
+uv run python -m scripts.rompi_resilienza --verifica    # le 5 mutazioni si applicano?
+uv run python -m scripts.rompi_resilienza               # ogni protezione tolta fa cadere un test?
+uv run python -m evals.confronto                        # con la chiave: c'è anche «agente+riserva»
+```
+
+`src/lc/resilienza.py` aggiunge all'agente due middleware: `ModelRetryMiddleware` ritenta il modello principale, `ModelFallbackMiddleware` passa a `gpt-4o` quando i tentativi finiscono. Il costo si calcola con il modello che ha risposto davvero. I tre casi sono test con il modello finto, che fallisce dove dice il test (un 500 è un modello che non risponde):
+
+| Test | Proprietà | Cade con |
+|---|---|---|
+| `test_il_principale_si_ritenta_prima_di_passare_alla_riserva` | due 500 e poi la risposta: risponde il principale, la riserva non viene chiamata | R1 (ordine invertito), R5 (nessun ritentativo) |
+| `test_finiti_i_tentativi_risponde_la_riserva_e_si_paga_al_suo_prezzo` | il principale non risponde mai: risponde la riserva, l'esito è `model` e non un tetto, il costo è quello di gpt-4o | R2 (`on_failure="continue"`), R3 (costo col modello configurato), R4 (nome datato) |
+| `test_un_ritentativo_non_riscrive_la_segnalazione` | approvata la segnalazione, il modello cade dopo il tool: si ritenta la chiamata al modello, non il tool. Una riga, un'esecuzione | — (proprietà strutturale: il middleware avvolge solo la chiamata al modello) |
+| `test_il_nome_datato_si_riconduce_al_listino_e_uno_sconosciuto_si_ferma` | `gpt-4o-mini-2024-07-18` → `gpt-4o-mini`; un modello ignoto è un errore, non un costo zero | R4 |
+| `test_i_middleware_sono_nell_ordine_giusto` | la riserva avvolge i ritentativi | R1 |
+
+**Le tre righe, con il numero.**
+L'ordine conta: con la riserva fuori e i ritentativi dentro, il principale fa 3 tentativi prima di cedere. Invertito, cede al primo errore, e ogni risposta della riserva costa **16,4 volte** in ingresso e **16,25 volte** in uscita (`PREZZI_PER_1K`: 0,0023 contro 0,00014 e 0,0091 contro 0,00056 EUR per mille token).
+Il costo letto dal modello configurato sbaglierebbe proprio di quel fattore, e proprio quando la riserva scatta: per questo si legge `model_name` dalla risposta, e un nome che il listino non ha ferma il calcolo.
+I tentativi stanno solo nel middleware (`modello_chat(..., max_retries=0)`): con i 2 dell'SDK sotto i 2 del middleware, il principale farebbe **9** chiamate invece di 3 prima della riserva.
+
+**Protezioni senza un test che cade:** _incolla l'ultima riga di `scripts.rompi_resilienza`_ (mi aspetto 0 su 5).
+
+### Cosa ho cambiato del codice ereditato, e perché
+
+- `src/lc/agente.py`: `costruisci_agente` accetta `extra`, i middleware della strada messi in coda. Senza, la resilienza andrebbe scritta in una copia dell'agente, e il confronto misurerebbe due agenti diversi.
+- `evals/implementazioni.py`: `AgentePrebuilt` accetta `riserva`, `tentativi` e `nome`, e calcola il costo con `costo_reale`. Con un modello solo il numero non cambia, perché `gpt-4o-mini` risponde come `gpt-4o-mini-…` e il listino lo riconduce; con la riserva, quello di prima era sbagliato.
+- `evals/confronto.py`: una quarta implementazione, «agente+riserva», sugli stessi casi.
+- Non toccati: il ciclo, i tool, la catena, `src/lc/strumenti.py`, `src/lc/modelli.py`, i 14 test della giornata.
+
+## Revisione del codice scritto con l'AI
+
+1. **Un `when` che si fida degli argomenti.** La strada non aggiunge `when`: la sosta resta `quando()` di `src/lc/strumenti.py`, che valida prima di decidere. Un ritentativo rimanda la stessa richiesta al modello, e una chiamata che il modello propone dopo passa di nuovo dal `when`.
+2. **Un messaggio che sembra una risposta.** Era proprio il rischio di questa strada: con il default `on_failure="continue"`, `ModelRetryMiddleware` scrive un `AIMessage` di errore senza `usage_metadata`, la riserva non scatta e `come_e_finita` lo legge come `max_steps`. Corretto con `on_failure="error"`, provato dal secondo test (R2).
+3. **Una fonte o un permesso presi per buoni.** La riserva cambia solo il modello: i tool sono gli stessi, costruiti per l'operatore nella closure, quindi un cliente di un altro portafoglio resta invisibile anche quando risponde `gpt-4o`. La catena non ha riserva, e il suo costo resta col modello configurato.
+4. **Il carico e l'interruzione.** Con il provider giù per tutti, ogni richiesta fa 3 chiamate al principale (con attesa crescente da 1 secondo e jitter, così i ritentativi non partono tutti insieme) e poi una a `gpt-4o`: a mille richieste al minuto, il carico sul provider guasto si triplica. Un'interruzione a metà esecuzione rifà solo la chiamata al modello: un tool già eseguito resta nello stato e non riparte (terzo test).
+
+**Il rilievo che lascio com'è.** Nessun interruttore e nessun budget in euro sulla riserva: se il principale è giù per un'ora, tutte le richieste passano a `gpt-4o` a 16 volte il prezzo, e l'agente LangChain conta le chiamate (`ModelCallLimitMiddleware`), non gli euro come `BUDGET_PER_RUN` nel ciclo. Non lo correggo qui perché un budget in euro per l'agente è un middleware nuovo, con i suoi test e la sua misura: è un'altra strada, non una riga di questa.
+
+### Dopo la strada D, su g1-strada-d (9 dicembre 2026)
+
+`uv run python -m evals.confronto`: misura non eseguita, senza chiave. Il delta resta da fare quando avrò la chiave OpenAI, prima su main e poi qui.
+Test: `uv run pytest -q tests/test_g1_strada_d.py` → 5 passed; `uv run pytest -q` → 140 passed. Mutazioni: 0 protezioni su 5 senza un test che cade.

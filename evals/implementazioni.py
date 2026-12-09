@@ -16,6 +16,7 @@ from src.agents.tools import build_tools_for
 from src.auth.deps import UserContext
 from src.lc.agente import chiamate_vere, come_e_finita, costruisci_agente
 from src.lc.catena import RispostaCitata, costruisci_catena, fonti_verificate
+from src.lc.resilienza import costo_reale, middleware_resilienza
 from src.services.retrieval_service import RetrievalResult
 
 
@@ -107,12 +108,27 @@ class Catena:
 class AgentePrebuilt:
     nome = "agente"
 
-    def __init__(self, llm: BaseChatModel, model: str, max_steps: int = 8) -> None:
+    def __init__(
+        self,
+        llm: BaseChatModel,
+        model: str,
+        max_steps: int = 8,
+        *,
+        riserva: BaseChatModel | None = None,  # strada D: il modello che subentra
+        tentativi: int = 0,  # strada D: i ritentativi del principale, prima della riserva
+        nome: str = "agente",
+    ) -> None:
         self.llm, self.model, self.max_steps = llm, model, max_steps
+        self.riserva, self.tentativi, self.nome = riserva, tentativi, nome
 
     async def rispondi(self, domanda: str, utente: UserContext, deps: Deps) -> Esito:
+        resilienza = (
+            middleware_resilienza(self.riserva, self.tentativi)
+            if self.riserva is not None or self.tentativi
+            else []
+        )
         agente = costruisci_agente(
-            self.llm, build_tools_for(utente, deps), InMemorySaver(), self.max_steps
+            self.llm, build_tools_for(utente, deps), InMemorySaver(), self.max_steps, resilienza
         )
         stato: dict[str, Any] = await agente.ainvoke(
             {"messages": [HumanMessage(domanda)]},
@@ -121,5 +137,7 @@ class AgentePrebuilt:
         vere = chiamate_vere(stato["messages"])
         chiamati = [c["name"] for m in vere for c in m.tool_calls]  # anche quello in sosta
         stopped_by, testo = come_e_finita(stato)
-        costo = costo_messaggi(stato["messages"], self.model)
+        # strada D: il prezzo del modello che ha risposto, non di quello configurato. Con la
+        # riserva sono diversi, e il confronto mentirebbe proprio quando conta
+        costo = costo_reale(stato["messages"])
         return Esito(testo, chiamati, len(vere), stopped_by, costo)
