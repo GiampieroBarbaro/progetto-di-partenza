@@ -117,3 +117,46 @@ Cancello: `uv run pytest -q tests/test_g2_langgraph.py` → 31 passed; `uv run p
 
 `uv run python -m evals.durata`: misura non eseguita, senza chiave.
 Cancello: `uv run pytest -q tests/test_g3_dura.py` → 17 passed; `uv run pytest -q` → 183 passed. Disegno aggiornato in `docs/grafo.md`, con la riga dell'istruttoria (`triage → dati_conto → istruttoria → sintesi`).
+
+## Scoperta — G4
+
+Il server pubblicato (`uv run python -m liparibank_mcp.pubblico`), chiamato senza token:
+
+```
+> curl.exe -si http://127.0.0.1:8200/mcp
+HTTP/1.1 401 Unauthorized
+date: Wed, 09 Dec 2026 15:45:09 GMT
+server: uvicorn
+content-length: 0
+www-authenticate: Bearer resource_metadata="http://127.0.0.1:8200/.well-known/oauth-protected-resource/mcp"
+```
+
+I metadati a quell'indirizzo:
+
+```
+> curl.exe -s http://127.0.0.1:8200/.well-known/oauth-protected-resource/mcp
+{"resource":"http://127.0.0.1:8200/mcp","authorization_servers":["http://127.0.0.1:8000/"],"scopes_supported":["conti:leggi","policy:leggi"],"bearer_methods_supported":["header"],"resource_name":"LipariBank, conti e procedure"}
+```
+
+Il 401 dice dove leggere come entrare; i metadati dicono per quale risorsa deve essere il token (`resource`, che è l'audience pretesa dal server), chi lo emette (`authorization_servers`) e quali scope esistono. L'emittente qui non è un server di autorizzazione OAuth completo: il token si ottiene con lo scambio `POST /api/auth/token-mcp`, e il messaggio di fastmcp che, con un token non valido, suggerisce di registrare di nuovo il client parla della registrazione dinamica, che questo server non offre.
+
+## Misure — G4
+
+### Partenza, su main (9 dicembre 2026)
+
+```
+> uv run python -m evals.superficie
+client | ruolo | tool visti | che scrivono | agente A2A
+agente-compliance | compliance_lead | nessuno | 0 | sì
+agente-compliance | operator | nessuno | 0 | sì
+agente-compliance | risk_lead | nessuno | 0 | no
+assistente-filiale | compliance_lead | search_policy v2/1 | 0 | sì
+assistente-filiale | operator | find_customer_accounts, get_account_balance, search_policy v2/1 | 0 | sì
+assistente-filiale | risk_lead | search_policy v2/1 | 0 | no
+supporto-procedure | compliance_lead | search_policy v2/1 | 0 | no
+supporto-procedure | operator | search_policy v2/1 | 0 | no
+supporto-procedure | risk_lead | search_policy v2/1 | 0 | no
+coppie client-ruolo: 9 · tool esposti in tutto: 8
+```
+
+Cancello: `uv run pytest -q tests/test_g4_pubblicare.py` → 42 passed; `uv run pytest -q` → 225 passed. Password di sviluppo ruotata: `SEED_PASSWORD` nel `.env`, `uv run python -m scripts.seed_users --ruota`; il login con la password pubblicata risponde 401, quello con la nuova restituisce il token.
