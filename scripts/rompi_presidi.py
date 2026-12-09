@@ -257,10 +257,15 @@ def _test(senza_strada: bool) -> tuple[bool, str]:
     return esito.returncode == 0, (caduti[0] if caduti else "")
 
 
+def _a_capo(frammento: str, testo: str) -> str:
+    """Il frammento con gli a capo del file: su Windows un checkout può avere CRLF."""
+    return frammento.replace("\n", "\r\n") if "\r\n" in testo else frammento
+
+
 def _controlla(m: Mutazione) -> str | None:
     """None se la mutazione si applica; altrimenti perché no."""
-    testo = (RADICE / m.file).read_text(encoding="utf-8")
-    quante = testo.count(m.prima)
+    testo = (RADICE / m.file).read_bytes().decode("utf-8")
+    quante = testo.count(_a_capo(m.prima, testo))
     return None if quante == 1 else f"il testo da mutare compare {quante} volte in {m.file}"
 
 
@@ -293,13 +298,15 @@ def main() -> int:
     righe: list[tuple[Mutazione, str]] = []
     for m in scelte:
         percorso = RADICE / m.file
-        originale = percorso.read_text(encoding="utf-8")
+        originale = percorso.read_bytes()  # i byte: si rimettono identici, fine riga compresi
         inizio = time.monotonic()
         try:
-            percorso.write_text(originale.replace(m.prima, m.dopo, 1), encoding="utf-8")
+            testo = originale.decode("utf-8")
+            rotto = testo.replace(_a_capo(m.prima, testo), _a_capo(m.dopo, testo), 1)
+            percorso.write_bytes(rotto.encode("utf-8"))
             verdi, caduto = _test(a.prima)
         finally:
-            percorso.write_text(originale, encoding="utf-8")  # sempre: anche con Ctrl+C
+            percorso.write_bytes(originale)  # sempre: anche con Ctrl+C
         esito = "nessun test cade" if verdi else f"cade {caduto or '(vedi pytest)'}"
         righe.append((m, esito))
         print(f"{m.id} {m.presidio:22} {esito}  ({time.monotonic() - inizio:.0f}s)", flush=True)
