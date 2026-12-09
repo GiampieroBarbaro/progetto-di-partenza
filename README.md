@@ -103,3 +103,10 @@ Se a decidere quante ricerche fare fosse il modello, non sarebbe più una catena
 
 `uv run python -m evals.confronto`: misura non eseguita, senza chiave (il comando si ferma con «Manca OPENAI_API_KEY: il modello non è configurato»).
 Cancello: `uv run pytest -q tests/test_g1_langchain.py` → 14 passed; `uv run pytest -q` → 135 passed.
+
+## Misure — G2
+
+### Partenza, su main (9 dicembre 2026)
+
+`uv run python -m evals.confronto`: misura non eseguita, senza chiave.
+Cancello: `uv run pytest -q tests/test_g2_langgraph.py` → 31 passed; `uv run pytest -q` → 166 passed. Disegno in `docs/grafo.md`, da `uv run python -m scripts.disegna_grafo`: ogni riga di `PERCORSI` è un cammino del disegno, e `instrada` non compare perché sceglie gli archi.
