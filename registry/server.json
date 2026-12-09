@@ -3,7 +3,7 @@
   "name": "it.liparibank/conti-e-procedure",
   "title": "LipariBank, conti e procedure",
   "description": "Conti e saldi del portafoglio di chi chiama, e ricerca nelle procedure della banca.",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "remotes": [
     {
       "type": "streamable-http",
@@ -16,7 +16,8 @@
         "proprietario": "Team piattaforma agenti",
         "scope": ["conti:leggi", "policy:leggi"],
         "sola_lettura": true,
-        "versioni_servite": {"search_policy": ["2", "1"]}
+        "versioni_servite": {"get_account_balance": ["2", "1"], "search_policy": ["2", "1"]},
+        "dismissioni": {"get_account_balance": {"1": "2027-03-31"}}
       }
     }
   }

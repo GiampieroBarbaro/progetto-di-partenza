@@ -23,9 +23,16 @@ from src.auth.tokens import ALGORITHM
 from src.config import settings
 from src.db.session import AsyncSessionLocal
 
-VERSIONE = "2.0.0"  # quella che il server dice all'`initialize`, e che la voce di registry ripete
+# strada C: 3.0.0, perché chi chiama get_account_balance senza versione riceve la 2, che rompe
+VERSIONE = "3.0.0"  # quella che il server dice all'`initialize`, e che la voce di registry ripete
 SOLA_LETTURA = {"readOnlyHint": True}
 SCOPE = ["conti:leggi", "policy:leggi"]
+# strada C: fino a quando si serve ancora la versione 1 di get_account_balance. La data sta sul
+# tool, e la voce di registry la ripete: il test che le lega si accorge se una delle due cambia
+DISMISSIONE_SALDO_V1 = "2027-03-31"
+IBAN = (
+    r"^IT\d{2}[A-Z]\d{10,23}$"  # la forma degli IBAN della banca, come in src/lg/conversazione.py
+)
 
 
 class VerificaConScadenza(JWTVerifier):
@@ -35,6 +42,14 @@ class VerificaConScadenza(JWTVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         accesso = await super().verify_token(token)
         return accesso if accesso is not None and accesso.expires_at is not None else None
+
+
+class SaldoArgsV2(BaseModel):
+    """La versione 2 rompe: il parametro si chiama `iban`, e deve esserlo. Con la 1 un codice
+    cliente passato per sbaglio risponde «non risulta nel portafoglio», che fa pensare al conto
+    di un altro operatore; con la 2 è un errore di argomenti, che dice cosa manca."""
+
+    iban: str = Field(pattern=IBAN, description="L'IBAN del conto, come IT60X0542811101000000123.")
 
 
 class RicercaArgsV2(RicercaArgs):
@@ -150,8 +165,14 @@ def crea_server(base_url: str = RISORSA_MCP.removesuffix("/mcp")) -> FastMCP:
         args = _argomenti(ClienteArgs, customer_id=customer_id)
         return await _esegui("find_customer_accounts", args)
 
-    @mcp.tool(annotations=SOLA_LETTURA, auth=require_scopes("conti:leggi"))
-    async def get_account_balance(account_id: str) -> str:
+    @mcp.tool(
+        name="get_account_balance",
+        version="1",
+        annotations=SOLA_LETTURA,
+        auth=require_scopes("conti:leggi"),
+        meta={"dismessa_dal": DISMISSIONE_SALDO_V1},  # strada C: quanto dura la convivenza
+    )
+    async def get_account_balance_v1(account_id: str) -> str:
         """Saldo disponibile di un conto, se il conto è di un cliente nel portafoglio di chi
         chiama.
 
@@ -159,6 +180,26 @@ def crea_server(base_url: str = RISORSA_MCP.removesuffix("/mcp")) -> FastMCP:
             account_id: l'IBAN del conto, come lo restituisce find_customer_accounts.
         """
         return await _esegui("get_account_balance", _argomenti(SaldoArgs, account_id=account_id))
+
+    @mcp.tool(
+        name="get_account_balance",
+        version="2",
+        annotations=SOLA_LETTURA,
+        auth=require_scopes("conti:leggi"),
+    )
+    async def get_account_balance_v2(iban: str) -> str:
+        """Saldo disponibile di un conto, se il conto è di un cliente nel portafoglio di chi
+        chiama.
+
+        Usalo con l'IBAN che restituisce find_customer_accounts, non con il codice cliente.
+
+        Args:
+            iban: l'IBAN del conto, come IT60X0542811101000000123.
+        """
+        args = _argomenti(SaldoArgsV2, iban=iban)
+        # stesso tool del repository, quindi lo stesso muro; e la stessa forma della risposta
+        # della 1: cambiare anche quella romperebbe i client che chiedono ancora la 1
+        return await _esegui("get_account_balance", SaldoArgs(account_id=args.iban))
 
     return mcp
 
@@ -169,12 +210,16 @@ async def come_e_fatto(mcp: FastMCP) -> dict[str, Any]:
     tools = await mcp.local_provider.list_tools()
     scope: set[str] = set()
     versioni: dict[str, list[str]] = {}
+    dismissioni: dict[str, dict[str, str]] = {}
     for t in tools:
         controlli = t.auth if isinstance(t.auth, list) else [t.auth]
         for c in controlli:
             scope |= set(getattr(c, "required_scopes", ()))
         if t.version is not None:
             versioni.setdefault(t.name, []).append(str(t.version))
+        dismessa = (t.meta or {}).get("dismessa_dal")  # strada C: la data sta sul tool
+        if t.version is not None and dismessa:
+            dismissioni.setdefault(t.name, {})[str(t.version)] = str(dismessa)
     return {
         "version": mcp.version,
         "scope": sorted(scope),
@@ -182,6 +227,7 @@ async def come_e_fatto(mcp: FastMCP) -> dict[str, Any]:
         "versioni_servite": {
             n: sorted(v, reverse=True) for n, v in sorted(versioni.items()) if len(v) > 1
         },
+        "dismissioni": dict(sorted(dismissioni.items())),
     }
 
 

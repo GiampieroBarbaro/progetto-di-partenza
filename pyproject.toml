@@ -42,6 +42,7 @@ dev = [
     "pytest-cov==7.1.0",
     "httpx==0.28.1",
     "aiosqlite==0.22.1",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.ruff]

@@ -289,8 +289,9 @@ async def test_le_due_versioni_convivono(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_il_muro_vale_anche_da_fuori() -> None:
     async with server_mcp() as (_, trasporto):
         async with collegati(trasporto(token_mcp())) as c:
-            proprio = await c.call_tool("get_account_balance", {"account_id": CONTO_DI_MARCO})
-            altrui = await c.call_tool("get_account_balance", {"account_id": CONTO_ALTRUI})
+            # strada C: senza versione si chiama la 2, che vuole `iban`
+            proprio = await c.call_tool("get_account_balance", {"iban": CONTO_DI_MARCO})
+            altrui = await c.call_tool("get_account_balance", {"iban": CONTO_ALTRUI})
     assert contenuto(proprio) == [f"Saldo di {CONTO_DI_MARCO}: 48200.00 EUR"]
     assert contenuto(altrui) == ["Non risulta nel portafoglio di questo operatore."]
 
@@ -340,10 +341,11 @@ async def test_un_eccezione_non_dice_niente_di_noi(monkeypatch: pytest.MonkeyPat
 def test_due_tool_con_lo_stesso_nome_fermano_l_avvio() -> None:
     mcp = crea_server(BASE_MCP)
     with pytest.raises(ValueError, match="already exists"):
-
-        @mcp.tool(name="get_account_balance")
-        def doppione(account_id: str) -> str:
-            return account_id
+        # strada C: get_account_balance ha le versioni, e fastmcp rifiuta un doppione senza
+        # versione con un altro messaggio (lo prova test_g4_strada_c): qui un tool senza versioni
+        @mcp.tool(name="find_customer_accounts")
+        def doppione(customer_id: str) -> str:
+            return customer_id
 
 
 async def test_i_tool_remoti_hanno_il_nome_del_server_davanti() -> None:
@@ -383,7 +385,7 @@ async def test_la_superficie_e_quella_registrata() -> None:
     policy = "search_policy v2/1"
     assert righe["assistente-filiale", "operator"].tool == (
         "find_customer_accounts",
-        "get_account_balance",
+        "get_account_balance v2/1",  # strada C: le due versioni del saldo convivono
         policy,
     )
     assert righe["assistente-filiale", "compliance_lead"].tool == (policy,)  # niente conti

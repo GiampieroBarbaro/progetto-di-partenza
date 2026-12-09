@@ -160,3 +160,82 @@ coppie client-ruolo: 9 · tool esposti in tutto: 8
 ```
 
 Cancello: `uv run pytest -q tests/test_g4_pubblicare.py` → 42 passed; `uv run pytest -q` → 225 passed. Password di sviluppo ruotata: `SEED_PASSWORD` nel `.env`, `uv run python -m scripts.seed_users --ruota`; il login con la password pubblicata risponde 401, quello con la nuova restituisce il token.
+
+### Dopo la strada C, su g4-strada-c (9 dicembre 2026)
+
+```
+> uv run python -m evals.superficie
+client | ruolo | tool visti | che scrivono | agente A2A
+agente-compliance | compliance_lead | nessuno | 0 | sì
+agente-compliance | operator | nessuno | 0 | sì
+agente-compliance | risk_lead | nessuno | 0 | no
+assistente-filiale | compliance_lead | search_policy v2/1 | 0 | sì
+assistente-filiale | operator | find_customer_accounts, get_account_balance v2/1, search_policy v2/1 | 0 | sì
+assistente-filiale | risk_lead | search_policy v2/1 | 0 | no
+supporto-procedure | compliance_lead | search_policy v2/1 | 0 | no
+supporto-procedure | operator | search_policy v2/1 | 0 | no
+supporto-procedure | risk_lead | search_policy v2/1 | 0 | no
+coppie client-ruolo: 9 · tool esposti in tutto: 8
+```
+
+**La riga che cambia:** `assistente-filiale | operator`, da `get_account_balance` a `get_account_balance v2/1`. Il saldo si serve in due versioni, la 2 (con `iban`) e la 1 (con `account_id`, fino al 31 marzo 2027), e lo vede solo chi lo vedeva prima: la filiale con l'operatore. Nessun client nuovo, nessun tool in più (8 prima e dopo), nessuno che scrive.
+Test: `uv run pytest -q tests/test_g4_strada_c.py` → 8 passed; `uv run pytest -q` → 233 passed.
+
+## 🧠 Prima di cominciare — il saldo al supporto: uno scope in più, o una domanda alla filiale?
+
+Prima di misurare scelgo **l'agente A2A**: il supporto chiede alla filiale, e non vede mai un saldo. La riga del supporto nella superficie resta `search_policy` e basta, per ogni ruolo. È la tabella che l'auditor legge, e «il supporto non legge saldi» resta vero per costruzione, non per come viene usato.
+Con lo scope in più il client del supporto (`supporto-procedure`) passerebbe da 1 a 3 tool per l'operatore, e la sua superficie diventerebbe quella della filiale. La differenza fra i due team sarebbe solo il nome del client.
+L'integrazione costa di più, ma il confine di responsabilità è scritto: la filiale decide cosa risponde al cliente che chiama. Da rileggere se il volume di queste richieste rende la delega troppo lenta.
+
+## Strada C — una versione che rompe
+
+```bash
+uv run pytest -q tests/test_g4_strada_c.py              # i casi della strada
+uv run python -m scripts.rompi_versioni --verifica      # le 4 mutazioni si applicano?
+uv run python -m scripts.rompi_versioni                 # ogni protezione tolta fa cadere un test?
+uv run python -m evals.superficie                       # la superficie, con le due versioni del saldo
+```
+
+**Il cambio.** `get_account_balance` versione 2 si chiama con `iban` invece di `account_id`, e l'argomento deve avere la forma di un IBAN della banca. Con la versione 1 un codice cliente passato per sbaglio (`C-10234`) risponde «Non risulta nel portafoglio di questo operatore», che fa pensare al conto di un altro operatore. Con la 2 è un errore di argomenti, che dice cosa manca. La 1 resta servita, identica, fino al **31 marzo 2027**.
+
+**Perché il cambio sta negli argomenti e non nella risposta.** Un client fastmcp legge l'elenco dei tool, che mostra la versione più alta, e valida il risultato di ogni chiamata con lo schema d'uscita che ha letto lì. Se la 2 cambiasse la forma della risposta sotto lo stesso nome, un client che chiede la 1 riceverebbe la forma della 1 e la validerebbe con lo schema della 2: «Invalid structured content». Per questo le due versioni hanno argomenti diversi e lo **stesso** schema d'uscita, e un test lo controlla.
+
+**La data.** La dismissione della 1 sta sul tool (`meta={"dismessa_dal": ...}`), `come_e_fatto` la legge dai tool registrati, e la voce di registry la ripete in `dismissioni`. Il test le confronta, quindi cambiarne una sola lo fa cadere. Il test controlla anche che la data sia futura: il 1° aprile 2027 cade, ed è il promemoria per togliere la versione 1.
+
+**Il numero del server.** Passa da 2.0.0 a **3.0.0**, perché chi chiamava `get_account_balance` senza versione adesso riceve la 2 e i suoi argomenti non valgono più. È un cambio che rompe, e la versione del server lo dichiara.
+
+| Test | Proprietà | Cade con |
+|---|---|---|
+| `test_il_client_nuovo_chiede_il_saldo_con_l_iban` | senza versione si chiama la 2, con l'IBAN e con lo stesso muro | — |
+| `test_un_codice_cliente_non_e_un_iban_nella_2_e_un_conto_altrui_nella_1` | il motivo del cambio: `C-10234` è un errore di argomenti nella 2, un «non risulta» nella 1 | V2 |
+| `test_il_client_vecchio_che_chiede_la_1_ottiene_la_1` | dopo aver letto l'elenco, la 1 si chiede e risponde come prima | V4 |
+| `test_il_client_vecchio_che_non_dice_la_versione_si_rompe` | il prezzo del cambio: senza versione, i vecchi argomenti sono un errore, e nessun saldo esce per sbaglio | — |
+| `test_le_due_versioni_rispondono_nella_stessa_forma` | argomenti diversi, schema d'uscita identico | V1 |
+| `test_la_convivenza_ha_una_data_e_la_voce_la_ripete` | la data sul tool e nella voce coincidono, è futura, e la versione più alta non scade | V3 |
+| `test_un_doppione_senza_versione_di_un_tool_versionato_ferma_l_avvio` | un `get_account_balance` senza versione accanto alla 1 e alla 2 non si registra: l'avvio si ferma | — (la regola è di fastmcp, il test la tiene ferma) |
+| `test_la_superficie_mostra_le_due_versioni_del_saldo` | il saldo, in due versioni, lo vede solo la filiale con l'operatore | — |
+
+**Protezioni senza un test che cade:**0 su 4**. V4 (la versione 1 senza numero) cade già sul primo test che apre il server: fastmcp rifiuta un tool senza versione accanto a uno versionato, e il server non parte..
+
+**Le tre righe, con il numero.**
+La convivenza dura **112 giorni** (dal 9 dicembre 2026 al 31 marzo 2027), scritti come data sul tool e nella voce di registry, e il test che le lega cade se ne cambia una sola o se la data passa.
+Lo schema d'uscita resta lo stesso fra le due versioni, quindi **tutti** i client fastmcp che chiedono la 1 continuano a funzionare. Con un cambio della forma sotto lo stesso nome, si sarebbero rotti tutti.
+La superficie resta di **8** tool esposti in **9** coppie client-ruolo: cambia una sola riga (filiale, operatore), che ora mostra `get_account_balance v2/1`. Una versione nuova non deve allargare chi vede cosa.
+
+### Cosa ho cambiato del codice ereditato, e perché
+
+- `liparibank_mcp/pubblico.py`: `get_account_balance` diventa versione 1, identica a prima, più la data di dismissione nel `meta`; si aggiunge la versione 2 con `iban`; `come_e_fatto` legge anche le date di dismissione; `VERSIONE` passa a 3.0.0. Senza, la 2 non potrebbe convivere con la 1, e la data non sarebbe legata al server.
+- `registry/server.json`: versione 3.0.0, `get_account_balance` fra le `versioni_servite`, e le `dismissioni`. È la voce che deve dire il vero sul server.
+- `tests/test_g4_pubblicare.py`, tre punti: il test del muro chiama il saldo con `iban`, perché senza versione si chiama la 2; il test della superficie si aspetta `get_account_balance v2/1` nella riga della filiale. È il delta della superficie, come la consegna prevede.
+  Il test dei nomi doppi registrava un secondo `get_account_balance` senza versione: adesso che quel tool ha le versioni, fastmcp lo rifiuta con un altro messaggio («Either version all components or none»). Il doppione diventa `find_customer_accounts`, che non ha versioni, così il test prova la stessa cosa di prima; il caso del tool versionato lo prova un test della strada.
+- `pyproject.toml` e `uv.lock`: `types-jsonschema` fra le dipendenze di sviluppo. I test della strada importano gli strumenti di `test_g4_pubblicare.py`, quindi mypy strict controlla anche quel file, che usa `jsonschema`.
+- Nuovi: `tests/test_g4_strada_c.py`, `scripts/rompi_versioni.py`.
+
+## Revisione del codice scritto con l'AI
+
+1. **Un token che vale troppo.** La strada non tocca i token: la 2 chiede lo stesso scope della 1 (`conti:leggi`), e nessun client vede il saldo se prima non lo vedeva (lo controlla il test sulla superficie).
+2. **Un'identità che non viene dal token.** La 2 passa da `_esegui`, che legge l'operatore dal token verificato con `identita()`. L'IBAN è un argomento e decide quale conto, mai di chi è; il muro resta nella query del repository.
+3. **Un contratto cambiato in silenzio.** È proprio quello che la strada evita: la 1 resta identica (nome, argomenti, descrizione, risposta), la 2 è una versione nuova, lo schema d'uscita non cambia e un test lo controlla. Il solo cambio per chi non dice la versione è dichiarato: server 3.0.0 e voce di registry.
+4. **Un errore che racconta.** L'errore di argomenti della 2 rimanda l'elenco degli errori di validazione, compreso il valore ricevuto e la forma attesa dell'IBAN. Il valore è quello che il chiamante ha mandato, e la forma dell'IBAN non è un segreto, quindi lo lascio. Nessuna eccezione interna esce: la maschera degli errori del server resta attiva.
+
+**Il rilievo che lascio com'è.** Un client che chiede la versione 1 non riceve nessun avviso che verrà tolta: la data è nella voce di registry e nel `meta` del tool, ma l'elenco dei tool mostra solo la versione più alta, con il suo `meta`. Chi non legge la voce lo scopre il 1° aprile 2027. Non lo correggo perché MCP non ha un segnale standard di deprecazione nelle risposte. Inventarne uno, per esempio un campo nel `meta` di ogni risultato della 1, vorrebbe dire scrivere un contratto che nessun client conosce. La voce di registry è il posto dove chi integra legge cosa cambia, ed è lì che la data c'è.
