@@ -22,6 +22,7 @@ from src.agents.deps import Deps
 from src.auth.deps import UserContext
 from src.lg import memoria
 from src.lg.grafo import costruisci_grafo, stato_iniziale
+from src.lg.preferenze_parlate import applica, con_conferma, dopo_la_preferenza
 from src.lg.stato import Contesto
 
 MAX_MESSAGGI = 12  # oltre, i turni vecchi escono dallo stato: i fatti restano
@@ -43,6 +44,10 @@ class StatoConversazione(TypedDict):
     turni: Annotated[int, add]
     costo_eur: Annotated[Decimal, add]
     preferenze: dict[str, Any]
+    # strada B: la conferma di una preferenza salvata o dimenticata in questo turno, e se la
+    # frase era solo quella. Fotografie del turno: le riscrive il nodo `preferenza` ogni volta
+    conferma: str | None
+    solo_preferenza: bool
 
 
 def aggiorna_fatti(fatti: Fatti | None, domanda: str, risposta: str) -> Fatti:
@@ -95,13 +100,17 @@ def costruisci_conversazione(
         preferenze = await memoria.leggi(store, user)  # il namespace è dell'operatore, in closure
         return {"preferenze": preferenze.model_dump()}
 
+    async def preferenza(state: StatoConversazione) -> dict[str, Any]:
+        # strada B: l'operatore detta o fa dimenticare la sua preferenza; l'utente è in closure
+        return await applica(user, store, state["messages"][-1].text)
+
     async def turno(state: StatoConversazione) -> dict[str, Any]:
         domanda = state["messages"][-1].text
         testo = domanda_con_contesto(state["messages"], state.get("fatti"), domanda)
         stile = memoria.Preferenze.model_validate(state["preferenze"]).formato
         out = await banca.ainvoke(stato_iniziale(testo, user), context=Contesto(stile=stile))
         return {
-            "messages": [AIMessage(out["risposta"])],
+            "messages": [AIMessage(con_conferma(state.get("conferma"), out["risposta"]))],
             "fatti": aggiorna_fatti(state.get("fatti"), domanda, out["risposta"]),
             "turni": 1,
             "costo_eur": out["costo_eur"],
@@ -113,10 +122,12 @@ def costruisci_conversazione(
 
     g = StateGraph(StatoConversazione)
     g.add_node("ricorda", ricorda)
+    g.add_node("preferenza", preferenza)  # strada B
     g.add_node("turno", turno)
     g.add_node("pota", pota)
     g.add_edge(START, "ricorda")
-    g.add_edge("ricorda", "turno")
+    g.add_edge("ricorda", "preferenza")
+    g.add_conditional_edges("preferenza", dopo_la_preferenza, ["turno", "pota"])
     g.add_edge("turno", "pota")
     g.add_edge("pota", END)
     return g.compile(checkpointer=checkpointer)
