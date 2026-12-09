@@ -110,3 +110,10 @@ Cancello: `uv run pytest -q tests/test_g1_langchain.py` → 14 passed; `uv run p
 
 `uv run python -m evals.confronto`: misura non eseguita, senza chiave.
 Cancello: `uv run pytest -q tests/test_g2_langgraph.py` → 31 passed; `uv run pytest -q` → 166 passed. Disegno in `docs/grafo.md`, da `uv run python -m scripts.disegna_grafo`: ogni riga di `PERCORSI` è un cammino del disegno, e `instrada` non compare perché sceglie gli archi.
+
+## Misure — G3
+
+### Partenza, su main (9 dicembre 2026)
+
+`uv run python -m evals.durata`: misura non eseguita, senza chiave.
+Cancello: `uv run pytest -q tests/test_g3_dura.py` → 17 passed; `uv run pytest -q` → 183 passed. Disegno aggiornato in `docs/grafo.md`, con la riga dell'istruttoria (`triage → dati_conto → istruttoria → sintesi`).

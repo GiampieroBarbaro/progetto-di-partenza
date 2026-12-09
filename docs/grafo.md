@@ -17,6 +17,7 @@ graph TD;
 	prepara(prepara)
 	chiedi(chiedi)
 	scrivi(scrivi)
+	istruttoria(istruttoria)
 	sintesi(sintesi)
 	chiusura(chiusura)
 	__end__([<p>__end__</p>]):::last
@@ -25,8 +26,11 @@ graph TD;
 	chiedi -.-> scrivi;
 	chiedi -.-> sintesi;
 	dati_conto -.-> chiusura;
+	dati_conto -.-> istruttoria;
 	dati_conto -.-> policy;
 	dati_conto -.-> sintesi;
+	istruttoria -.-> chiusura;
+	istruttoria -.-> sintesi;
 	policy -.-> chiusura;
 	policy -.-> prepara;
 	policy -.-> sintesi;
